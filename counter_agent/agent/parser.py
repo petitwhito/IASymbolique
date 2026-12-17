@@ -97,42 +97,79 @@ class ArgumentParser:
         
         return vulnerabilities
     
+
+    @staticmethod
+    def _marker_pattern(marker: str) -> "re.Pattern[str]":
+        """Regex d'un marqueur comme mot(s) entier(s).
+
+        Sans frontières de mots, "car" matcherait dans "carte",
+        "comme" dans "comment" et "donc" au milieu d'un mot.
+        """
+        return re.compile(r"(?<!\w)" + re.escape(marker) + r"(?!\w)", re.IGNORECASE)
+
+    def _find_marker(self, text: str, markers: List[str]):
+        """Premier marqueur de la liste présent dans le texte, et son match.
+
+        L'ordre de la liste fait foi (comme avant) : "parce que" est
+        essayé avant "car", etc. Retourne (None, None) si aucun marqueur.
+        """
+        for marker in markers:
+            match = self._marker_pattern(marker).search(text)
+            if match:
+                return marker, match
+        return None, None
+
+    def _contains_marker(self, text: str, markers: List[str]) -> bool:
+        """Vrai si un des marqueurs apparaît comme mot(s) entier(s)."""
+        return self._find_marker(text, markers)[1] is not None
+
+    @staticmethod
+    def _clean_part(part: str) -> str:
+        """Nettoie une partie découpée sans toucher à sa casse d'origine."""
+        return part.strip().strip(",;:").strip().rstrip(".!?").strip()
+
+    @staticmethod
+    def _sentence_span(text: str, pos: int) -> Tuple[int, int]:
+        """Bornes (début, fin) de la phrase contenant la position pos."""
+        start = max(text.rfind(c, 0, pos) for c in ".!?") + 1
+        ends = [text.find(c, pos) for c in ".!?"]
+        ends = [e for e in ends if e != -1]
+        end = min(ends) if ends else len(text)
+        return start, end
+
     def _extract_premises(self, text: str) -> List[str]:
         """Extrait les prémisses d'un texte argumentatif."""
         premises = []
         sentences = self._split_into_sentences(text)
-        
-        # Si l'argument contient "car", "parce que", etc., essayer d'extraire la prémisse principale
-        full_text_lower = text.lower()
-        for marker in self.premise_markers:
-            if marker in full_text_lower:
-                parts = full_text_lower.split(marker, 1)
-                if len(parts) == 2:
-                    # La partie après le marqueur est la prémisse
-                    premise_part = parts[1].strip()
-                    # Trouver la phrase complète correspondante
-                    for sentence in sentences:
-                        if premise_part in sentence.lower():
-                            premises.append(sentence.strip())
-                            break
-        
-        # Si des marqueurs de conclusion sont trouvés, extraire tout avant comme prémisses
-        for marker in self.conclusion_markers:
-            if marker in full_text_lower:
-                parts = full_text_lower.split(marker, 1)
-                if len(parts) == 2:
-                    premise_part = parts[0].strip()
-                    # Éviter de dupliquer si déjà trouvé
-                    if not any(premise_part in p.lower() for p in premises):
-                        premises.append(premise_part.capitalize())
-                    break
-        
+
+        # "A car B" / "A parce que B" : la prémisse est la partie qui suit
+        # le marqueur, bornée à la phrase qui le contient. On découpe dans
+        # le texte d'origine (indices du match) pour préserver la casse,
+        # au lieu de ré-ajouter la phrase entière.
+        _, match = self._find_marker(text, self.premise_markers)
+        if match:
+            _, sentence_end = self._sentence_span(text, match.end())
+            premise_part = self._clean_part(text[match.end():sentence_end])
+            if premise_part:
+                premises.append(premise_part)
+
+        # "B donc A" / "B. Donc A" : tout ce qui précède le marqueur de
+        # conclusion est la prémisse (casse d'origine préservée).
+        _, match = self._find_marker(text, self.conclusion_markers)
+        if match:
+            premise_part = self._clean_part(text[:match.start()])
+            if premise_part and not any(
+                premise_part.lower() == p.lower() or premise_part.lower() in p.lower()
+                for p in premises
+            ):
+                premises.append(premise_part)
+
         # Si aucune prémisse n'a été trouvée avec les marqueurs
         if not premises:
             # Si c'est un argument simple sans marqueurs, essayer de découper
             if len(sentences) > 1:
                 # Chercher si la dernière phrase contient une forme de conclusion
-                if any(marker in sentences[-1].lower() for marker in self.conclusion_markers):
+                if self._contains_marker(sentences[-1], self.conclusion_markers):
                     # Toutes les phrases sauf la dernière sont des prémisses
                     premises = [s.strip() for s in sentences[:-1]]
                 else:
@@ -141,64 +178,69 @@ class ArgumentParser:
             else:
                 # Pour un argument d'une seule phrase, essayer de le décomposer
                 premises = [text.strip()]
-        
+
         return premises
-    
+
     def _extract_conclusion(self, text: str) -> str:
         """Extrait la conclusion d'un texte argumentatif."""
         sentences = self._split_into_sentences(text)
-        
+
         # Chercher des phrases avec des marqueurs de conclusion
         for sentence in sentences:
-            if any(marker in sentence.lower() for marker in self.conclusion_markers):
+            _, match = self._find_marker(sentence, self.conclusion_markers)
+            if match:
+                if self._clean_part(sentence[:match.start()]):
+                    # "B donc A" dans une même phrase : seule la partie
+                    # après le marqueur est la conclusion.
+                    conclusion_part = self._clean_part(sentence[match.end():])
+                    if conclusion_part:
+                        return conclusion_part
+                # "Donc A" en début de phrase : garder la phrase entière,
+                # comme avant.
                 return sentence.strip()
-        
-        # Chercher des parties après un marqueur de prémisse
-        full_text_lower = text.lower()
-        for marker in self.premise_markers:
-            if marker in full_text_lower:
-                parts = full_text_lower.split(marker, 1)
-                if len(parts) == 2:
-                    # La partie avant le marqueur pourrait être la conclusion
-                    conclusion_part = parts[0].strip()
-                    # Vérifier que cette partie fait partie d'une phrase
-                    for sentence in sentences:
-                        if conclusion_part in sentence.lower():
-                            return sentence.strip()
-        
+
+        # "A car B" : la conclusion est la partie avant le marqueur de
+        # prémisse, bornée au début de la phrase qui le contient, casse
+        # d'origine préservée (au lieu de la phrase entière).
+        _, match = self._find_marker(text, self.premise_markers)
+        if match:
+            sentence_start, _ = self._sentence_span(text, match.start())
+            conclusion_part = self._clean_part(text[sentence_start:match.start()])
+            if conclusion_part:
+                return conclusion_part
+
         # Si aucune conclusion explicite n'est trouvée, prendre la dernière phrase
         if sentences:
             return sentences[-1].strip()
-        
+
         return ""
-    
+
     def _determine_argument_type(self, text: str) -> str:
         """Détermine le type d'argument (déductif, inductif, abductif)."""
-        text_lower = text.lower()
         
         # Chercher des marqueurs spécifiques pour chaque type d'argument
         for arg_type, markers in self.argument_types.items():
-            if any(marker in text_lower for marker in markers):
+            if self._contains_marker(text, markers):
                 return arg_type
         
         # Heuristiques pour déterminer le type en l'absence de marqueurs explicites
         
         # Déductif: utilise des mots comme "donc", "nécessairement", structure syllogistique
-        if any(marker in text_lower for marker in self.conclusion_markers):
+        if self._contains_marker(text, self.conclusion_markers):
             # Chercher des indications de nécessité logique
-            if any(term in text_lower for term in ["tous", "chaque", "toujours", "jamais", "aucun", "nécessairement"]):
+            if self._contains_marker(text, ["tous", "chaque", "toujours", "jamais", "aucun", "nécessairement"]):
                 return "deductive"
         
         # Inductif: généralisation à partir d'exemples, statistiques, probabilités
-        if any(term in text_lower for term in ["souvent", "généralement", "la plupart", "plusieurs", "nombreux", "statistiques", "études", "observations", "exemple"]):
+        if self._contains_marker(text, ["souvent", "généralement", "la plupart", "plusieurs", "nombreux", "statistiques", "études", "observations", "exemple"]):
             return "inductive"
         
         # Abductif: recherche d'explication, inférence à la meilleure explication
-        if any(term in text_lower for term in ["explication", "explique", "cause", "raison", "pourquoi", "comprendre", "suggère", "probable"]):
+        if self._contains_marker(text, ["explication", "explique", "cause", "raison", "pourquoi", "comprendre", "suggère", "probable"]):
             return "abductive"
         
         # Si le texte contient "si...alors", c'est probablement déductif
-        if "si" in text_lower and any(term in text_lower for term in ["alors", "donc"]):
+        if self._contains_marker(text, ["si"]) and self._contains_marker(text, ["alors", "donc"]):
             return "deductive"
         
         # Par défaut, considérer comme inductif (moins restrictif que déductif)
@@ -217,8 +259,8 @@ class ArgumentParser:
             confidence += 0.2
         
         # Ajuster en fonction de la présence de marqueurs explicites
-        has_premise_markers = any(any(marker in p.lower() for marker in self.premise_markers) for p in premises)
-        has_conclusion_markers = any(marker in conclusion.lower() for marker in self.conclusion_markers)
+        has_premise_markers = any(self._contains_marker(p, self.premise_markers) for p in premises)
+        has_conclusion_markers = self._contains_marker(conclusion, self.conclusion_markers)
         
         if has_premise_markers:
             confidence += 0.1
@@ -261,59 +303,37 @@ class ArgumentParser:
         if identical_premises:
             logger.warning("Prémisse et conclusion identiques détectées, tentative de correction...")
             
-            # Essayer de décomposer l'argument
+            # Essayer de décomposer l'argument à partir des parties
+            # découpées sur le marqueur (et non des phrases entières,
+            # qui redonnaient prémisse == conclusion), puis revérifier
+            # la non-identité avant de retourner quoi que ce soit.
             sentences = self._split_into_sentences(original_text)
-            
-            if "car" in original_text.lower() or "parce que" in original_text.lower():
-                # Format "A car B" ou "A parce que B"
-                for marker in self.premise_markers:
-                    if marker in original_text.lower():
-                        parts = original_text.lower().split(marker, 1)
-                        if len(parts) == 2:
-                            # A = conclusion, B = prémisse
-                            conclusion_part = parts[0].strip()
-                            premise_part = parts[1].strip()
-                            
-                            # Trouver les phrases complètes correspondantes
-                            new_premises = []
-                            for sentence in sentences:
-                                if premise_part in sentence.lower() and sentence.lower() not in [p.lower() for p in new_premises]:
-                                    new_premises.append(sentence.strip())
-                            
-                            new_conclusion = ""
-                            for sentence in sentences:
-                                if conclusion_part in sentence.lower():
-                                    new_conclusion = sentence.strip()
-                                    break
-                            
-                            if new_premises and new_conclusion:
-                                return new_premises, new_conclusion
-            
-            # Si l'argument est de la forme "B donc A"
-            elif "donc" in original_text.lower() or "par conséquent" in original_text.lower():
-                for marker in self.conclusion_markers:
-                    if marker in original_text.lower():
-                        parts = original_text.lower().split(marker, 1)
-                        if len(parts) == 2:
-                            # B = prémisse, A = conclusion
-                            premise_part = parts[0].strip()
-                            conclusion_part = parts[1].strip()
-                            
-                            # Trouver les phrases complètes
-                            new_premises = []
-                            for sentence in sentences:
-                                if premise_part in sentence.lower() and sentence.lower() not in [p.lower() for p in new_premises]:
-                                    new_premises.append(sentence.strip())
-                            
-                            new_conclusion = ""
-                            for sentence in sentences:
-                                if conclusion_part in sentence.lower():
-                                    new_conclusion = sentence.strip()
-                                    break
-                            
-                            if new_premises and new_conclusion:
-                                return new_premises, new_conclusion
-            
+
+            # Format "A car B" / "A parce que B" : A = conclusion, B = prémisse
+            _, match = self._find_marker(original_text, self.premise_markers)
+            if match:
+                sentence_start, _ = self._sentence_span(original_text, match.start())
+                _, sentence_end = self._sentence_span(original_text, match.end())
+                new_conclusion = self._clean_part(original_text[sentence_start:match.start()])
+                premise_part = self._clean_part(original_text[match.end():sentence_end])
+                new_premises = [premise_part] if premise_part else []
+                if new_premises and new_conclusion and not any(
+                    p.lower() == new_conclusion.lower() for p in new_premises
+                ):
+                    return new_premises, new_conclusion
+
+            # Format "B donc A" : B = prémisse, A = conclusion
+            _, match = self._find_marker(original_text, self.conclusion_markers)
+            if match:
+                _, sentence_end = self._sentence_span(original_text, match.end())
+                premise_part = self._clean_part(original_text[:match.start()])
+                new_premises = [premise_part] if premise_part else []
+                new_conclusion = self._clean_part(original_text[match.end():sentence_end])
+                if new_premises and new_conclusion and not any(
+                    p.lower() == new_conclusion.lower() for p in new_premises
+                ):
+                    return new_premises, new_conclusion
+
             # Si aucune des approches ci-dessus ne fonctionne, essayer de diviser l'argument
             if len(sentences) > 1:
                 # Prendre toutes les phrases sauf la dernière comme prémisses
@@ -326,13 +346,13 @@ class ArgumentParser:
                     return new_premises, new_conclusion
             
             # Si tout échoue et que l'argument est une seule phrase, essayer de le diviser
-            if len(sentences) == 1 and len(premises) == 1 and premises[0] == conclusion:
+            if len(sentences) == 1 and len(premises) == 1 and premises[0].lower() == conclusion.lower():
                 # Chercher une virgule ou un point-virgule pour diviser
                 text = sentences[0]
                 for separator in [',', ';']:
                     if separator in text:
                         parts = text.split(separator, 1)
-                        if len(parts) == 2:
+                        if len(parts) == 2 and parts[0].strip().lower() != parts[1].strip().lower():
                             return [parts[0].strip()], parts[1].strip()
                 
                 # Si l'argument reste indivisible, créer une prémisse implicite
