@@ -462,8 +462,11 @@ class CounterArgumentEvaluator:
         """
         import re
         
-        # Supprimer la ponctuation et convertir en minuscules
-        text = re.sub(r'[^\w\s]', '', text.lower())
+        # Remplacer la ponctuation par des espaces et convertir en
+        # minuscules. La supprimer fusionnerait les élisions françaises :
+        # « l'homme » deviendrait « lhomme » et ne matcherait jamais
+        # « homme » dans le calcul de pertinence.
+        text = re.sub(r'[^\w\s]', ' ', text.lower())
         
         # Liste de mots vides en français
         stop_words = [
@@ -555,8 +558,11 @@ class CounterArgumentEvaluator:
             'phénoménologie', 'métaphysique', 'tautologie', 'fallacieux'
         ]
         
-        words = text.lower().split()
-        
+        # Tokeniser sur les mots seuls : avec un simple split(), un mot
+        # complexe suivi de ponctuation (« paradigme, ») n'était pas
+        # reconnu et la ponctuation gonflait la longueur des mots.
+        words = re.findall(r'\w+', text.lower())
+
         if not words:
             return 0.0
         
