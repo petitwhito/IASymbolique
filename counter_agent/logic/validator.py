@@ -154,8 +154,10 @@ class CounterArgumentValidator:
         """
         import re
         
-        # Supprimer la ponctuation et convertir en minuscules
-        text = re.sub(r'[^\w\s]', '', text.lower())
+        # Remplacer la ponctuation par des espaces (et passer en
+        # minuscules) : la supprimer fusionnerait les élisions
+        # françaises (« l'homme » -> « lhomme » au lieu de « homme »).
+        text = re.sub(r'[^\w\s]', ' ', text.lower())
         
         # Liste de mots vides en français
         stop_words = [
