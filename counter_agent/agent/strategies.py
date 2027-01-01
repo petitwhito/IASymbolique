@@ -150,7 +150,11 @@ class RhetoricalStrategies:
             return RhetoricalStrategy.STATISTICAL_EVIDENCE
         
         if "tous" in content.lower() or "chaque" in content.lower():
-            return RhetoricalStrategy.COUNTER_EXAMPLE
+            # Une généralisation se réfute par un contre-exemple, mais
+            # COUNTER_EXAMPLE est un CounterArgumentType, pas une
+            # RhetoricalStrategy : l'analogie est la stratégie retenue
+            # en premier pour ce type dans get_best_strategy.
+            return RhetoricalStrategy.ANALOGICAL_COUNTER
         
         if argument_type == "deductive":
             return RhetoricalStrategy.REDUCTIO_AD_ABSURDUM
@@ -198,11 +202,11 @@ class RhetoricalStrategies:
         }
         
         candidates = strategy_mapping.get(counter_type, [RhetoricalStrategy.SOCRATIC_QUESTIONING])
-        
-        # Si on a plusieurs candidats, choisir celui avec la meilleure efficacité
-        if len(candidates) > 1:
-            return max(candidates, key=lambda s: self.strategies[s]['effectiveness'])
-        
+
+        # Les candidats sont ordonnés par préférence dans le mapping
+        # ci-dessus : on retient le premier. Aucune efficacité chiffrée
+        # n'est stockée (self.strategies associe chaque stratégie à sa
+        # méthode apply_*), donc pas de tri possible sur ce critère.
         return candidates[0]
     
     def _apply_socratic_questioning(self, argument: Argument, counter_type: CounterArgumentType, context: Dict[str, Any]) -> str:
